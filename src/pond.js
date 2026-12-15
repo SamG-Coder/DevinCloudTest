@@ -1,11 +1,17 @@
 import * as T from 'three'
 import { schoolMotion } from './school.js'
-import { v, rand, model } from './assets.js'
+import { v, model } from './assets.js'
 
-function water(actors, reflection) {
+function water(actors, reflection, bedDepth, lanterns) {
   const material=new T.ShaderMaterial({
     transparent:true,depthWrite:false,
-    uniforms:{mirror:{value:reflection.texture},time:{value:0},mood:{value:0},rings:{value:Array.from({length:6},()=>v(0,0,-10))}},
+    defines:{LAMP_COUNT:lanterns.length},
+    uniforms:{
+      mirror:{value:reflection.texture},bedDepth:{value:bedDepth},time:{value:0},mood:{value:0},
+      rings:{value:Array.from({length:6},()=>v(0,0,-10))},
+      lampPosition:{value:lanterns.map(({bulb,item})=>bulb?.position ?? item.position)},
+      lampLight:{value:lanterns.map(({paper})=>paper.material.emissive)}
+    },
     vertexShader:`varying vec3 world;
     varying vec4 clip;
     void main(){
@@ -15,9 +21,11 @@ function water(actors, reflection) {
     }`,
     fragmentShader:`varying vec3 world;
     varying vec4 clip;
-    uniform sampler2D mirror;
+    uniform sampler2D mirror,bedDepth;
+    uniform mat4 projectionMatrix;
     uniform float time, mood;
     uniform vec3 rings[6];
+    uniform vec3 lampPosition[LAMP_COUNT],lampLight[LAMP_COUNT];
     float hash(vec2 p){
       vec3 p3=fract(vec3(p.xyx)*.1031);
       p3+=dot(p3,p3.yzx+33.33);
@@ -27,6 +35,32 @@ function water(actors, reflection) {
       vec2 a=floor(p),f=fract(p);
       f=f*f*(3.-2.*f);
       return mix(mix(hash(a),hash(a+vec2(1,0)),f.x),mix(hash(a+vec2(0,1)),hash(a+1.),f.x),f.y);
+    }
+    // The mirror captures sharp silhouettes. Broaden each paper light over
+    // the slopes of the small waves that scatter it towards the viewer.
+    vec3 lanternGlints(vec3 view,vec2 slope,vec3 submerged,out vec3 scatter){
+      vec3 light=vec3(0.);
+      scatter=vec3(0.);
+      for(int i=0;i<LAMP_COUNT;i++){
+        vec3 delta=lampPosition[i]-world;
+        float d2=dot(delta,delta);
+        if(d2>121. || lampLight[i].r==0.)continue;
+        vec3 incident=delta*inversesqrt(d2);
+        vec3 halfway=normalize(incident+view);
+        vec2 error=halfway.xz-slope*halfway.y;
+        float variance=.0011+.012/d2;
+        float radius=dot(error,error)/variance;
+        float streak=.042*exp(-radius)+.008*exp(-radius*.25);
+        light+=lampLight[i]*streak*(1.-smoothstep(16.,81.,d2));
+        // Only the low bank lanterns reach the water below the shelves.
+        vec3 path=lampPosition[i]-submerged;
+        float range2=dot(path.xz,path.xz);
+        if(path.y<3. && range2<9.){
+          float falloff=exp(-.65*range2)/(1.+.28*path.y*path.y);
+          scatter+=lampLight[i]*falloff;
+        }
+      }
+      return light;
     }
     void main(){
       vec2 p=world.xz;
@@ -46,16 +80,33 @@ function water(actors, reflection) {
       }
       vec2 uv=clip.xy/clip.w*.5+.5;
       vec3 view=normalize(cameraPosition-world);
-      vec3 reflection=texture2D(mirror,clamp(vec2(uv.x,1.-uv.y)+offset,.002,.998)).rgb;
+      vec2 reflected=clamp(vec2(uv.x,1.-uv.y)+offset,.002,.998);
+      vec2 spread=vec2(.0009,.0035)*(1.35-view.y);
+      vec3 reflection=texture2D(mirror,reflected).rgb*.5;
+      reflection+=.25*(texture2D(mirror,reflected+spread).rgb+texture2D(mirror,reflected-spread).rgb);
       if(any(isnan(reflection)) || any(isinf(reflection)))reflection=vec3(.09,.12,.11);
-      float fresnel=.18+.64*pow(1.-view.y,1.55);
+      float fresnel=.09+.64*pow(1.-view.y,2.35);
       vec3 deep=vec3(.008,.057,.046);
       if(mood==1.) deep=vec3(.037,.128,.16);
-      if(mood==2.) deep=vec3(.007,.057,.088);
-      vec3 surface=mix(deep,reflection*vec3(1.03,.94,.83),fresnel);
+      if(mood==2.) deep=vec3(.005,.035,.053);
+      vec2 slope=vec2(.08*(wave-.825),.24*(r-.68))+1.8*offset;
+      // Limit the combined mirror and wave highlights, preserving their hue.
+      // Reconstruct the submerged length of this ray from opaque depth.
+      // Sample the light just below the ripples, fading at contact with stone.
+      float depth=texture2D(bedDepth,uv).r*2.-1.;
+      float bedDistance=projectionMatrix[3][2]/(depth+projectionMatrix[2][2]);
+      float thickness=max(0.,bedDistance-clip.w)*length(cameraPosition-world)/clip.w;
+      vec3 submerged=world+refract(-view,normalize(vec3(slope.x,1.,slope.y)),.75)*min(.32,thickness*.5);
+      vec3 scatter;
+      reflection+=lanternGlints(view,slope,submerged,scatter);
+      float peak=max(reflection.r,max(reflection.g,reflection.b));
+      float shoulder=mood==2.?1.55:.51;
+      reflection/=1.+shoulder*max(0.,peak-.15);
+      vec3 surface=mix(deep,reflection,fresnel);
+      surface+=scatter*vec3(.041,.053,.065)*(1.-exp(-3.*thickness))*(1.-fresnel);
       float sparkle=smoothstep(1.21,1.36,r)*(.35+.65*noise(p*2.));
       surface+=(foam+sparkle)*vec3(1.2,1.11,.83)*(mood==2.?.33:1.);
-      gl_FragColor=vec4(surface,clamp(.31+fresnel*.78+foam,.3,.93));
+      gl_FragColor=vec4(surface,clamp(.27+fresnel*.74+foam,.27,.86));
     }`
   })
   const plane=new T.Mesh(new T.PlaneGeometry(24,24),material)
@@ -65,8 +116,8 @@ function water(actors, reflection) {
   return plane
 }
 
-export function pond(actors,reflection){
-  const surface=water(actors,reflection)
+export function pond(actors,reflection,bedDepth,lanterns){
+  const surface=water(actors,reflection,bedDepth,lanterns)
   const u=surface.material.uniforms
   const school=schoolMotion()
   const bodies=school.fish.map(f=>{
@@ -171,41 +222,4 @@ export function pond(actors,reflection){
     })
   }
   return {surface,feed,update}
-}
-
-export function fallingPetals(scene){
-  const count=195
-  const shape=new T.SphereGeometry(1,16,10)
-  const petal=new T.MeshBasicMaterial({color:0xffcddd})
-  const mesh=new T.InstancedMesh(shape,petal,count)
-  mesh.frustumCulled=false
-  scene.add(mesh)
-  const dummy=new T.Object3D()
-  const seeds=Array.from({length:count},()=>v(rand()*16-8,rand()*9,rand()*14-6))
-  let burst=-10
-  const origin=v()
-  function shake(tree,time){
-    burst=time
-    origin.copy(tree.position)
-  }
-  function update(time,mood){
-    petal.color.set([0xffc6dc,0xffab89,0xffe08e][mood])
-    for(let i=0;i<count;i++){
-      const seed=seeds[i]
-      const t=time*(.46+i%7*.059)
-      let y=T.MathUtils.euclideanModulo(seed.y-t,9)
-      const x=seed.x+Math.cos(t+i)*.61
-      dummy.position.set(x,y,seed.z+.45*Math.sin(t))
-      if(i>100&&time-burst<6) {
-        const age=time-burst
-        dummy.position.set(origin.x+seed.x*.35+age*.42,origin.y+4+seed.y*.23-age*1.1,origin.z+seed.z*.42)
-      }
-      dummy.rotation.set(t*2.1+i,i+t,t*2.36)
-      dummy.scale.set(.024,.005,.014)
-      dummy.updateMatrix()
-      mesh.setMatrixAt(i,dummy.matrix)
-    }
-    mesh.instanceMatrix.needsUpdate=true
-  }
-  return {update,shake}
 }

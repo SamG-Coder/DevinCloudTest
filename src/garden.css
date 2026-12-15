@@ -11,6 +11,7 @@ body { margin: 0; overflow: hidden }
 canvas, #loading { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none }
 canvas { cursor: grab }
 canvas:active { cursor: grabbing }
+canvas.walking { cursor: none }
 #loading {
   display: grid;
   place-content: center;

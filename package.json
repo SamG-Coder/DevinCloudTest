@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build --base=./",
+    "build": "vite build --base=./ && node pack.js",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -12,6 +12,7 @@
     "threejs-tree-gen": "https://github.com/SamG-Coder/ProcThreeTree/releases/download/v2.14.0/threejs-tree-gen-2.14.0.tgz"
   },
   "devDependencies": {
+    "sharp": "0.34.5",
     "vite": "^7.3.0"
   }
 }

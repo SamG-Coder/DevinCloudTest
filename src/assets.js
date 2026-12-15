@@ -1,7 +1,8 @@
 import * as T from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { ThreeJSTreeGen } from 'threejs-tree-gen'
+import { ThreeJSTreeGen, attachTreeWind } from 'threejs-tree-gen'
+import { presets, treeOptions, roundCherryPetals } from './trees.js'
 
 export const rand = T.MathUtils.seededRandom
 rand(77)
@@ -12,19 +13,56 @@ const gltf = new GLTFLoader()
 const textures = new T.TextureLoader()
 const models = {}
 
+async function loadModel(name){
+  const url='./'+name+'.glb'
+  if(!import.meta.env.PROD)return gltf.loadAsync(url)
+  const response=await fetch(url+'.bin')
+  if(!response.ok)throw Error('Cannot load '+name+' ('+response.status+')')
+  const stream=response.body.pipeThrough(new DecompressionStream('gzip'))
+  return gltf.parseAsync(await new Response(stream).arrayBuffer(),'./')
+}
+
 export async function load() {
-  await Promise.all([
-    ...['stone','bed','oak','plaster','tile','granite','moss','soil','grain','lily','sakura','bloom','spray'].map(async name => {
+  const downloads=[
+    ...['pavilion','bridge','lantern','koi','lotus','silk','wall'].map(async name => {
+      models[name]=(await loadModel(name)).scene
+    }),
+    ...['stone','bed','oak','plaster','tile','granite','moss','soil','grain','lily','bloom','spray'].map(async name => {
       const map = await textures.loadAsync('./'+name+'.webp')
       map.colorSpace = T.SRGBColorSpace
       map.wrapS = map.wrapT = T.MirroredRepeatWrapping
       map.anisotropy=['stone','oak','grain','soil','plaster','granite'].includes(name)?8:2
       maps[name] = map
     }),
-    ...['bridge','lantern','koi','lotus','pavilion','silk','wall'].map(async name => {
-      models[name] = (await gltf.loadAsync('./'+name+'.glb')).scene
-    })
-  ])
+  ]
+  const prepared={}
+  if(import.meta.env.PROD){
+    for(const type of Object.keys(presets)){
+      prepared[type]={}
+      for(const kind of ['bark','leaf']){
+        const channel=prepared[type][kind]={normal:null,orm:null,albedo:null}
+        downloads.push(textures.loadAsync('./'+type+'-'+kind+'.webp').then(map=>{
+          map.colorSpace=T.SRGBColorSpace
+          map.flipY=false
+          if(kind==='bark')map.wrapS=map.wrapT=T.RepeatWrapping
+          map.anisotropy=4
+          channel.albedo=map
+        }))
+      }
+    }
+  }
+  // Overlap tree growth with the model transfers. Yield between species so
+  // completed requests can be decoded while the other trees are growing.
+  const sources={}
+  const growTrees=async()=>{
+    for(const type of Object.keys(presets)){
+      await new Promise(resolve=>setTimeout(resolve,0))
+      const options=treeOptions(type)
+      sources[type]=new ThreeJSTreeGen(options,prepared[type])
+    }
+  }
+  await Promise.all([...downloads,growTrees()])
+  for(const type in sources)prepareTree(type,sources[type])
   for(const name in models) models[name] = prepare(models[name], name)
 }
 
@@ -184,13 +222,6 @@ export function model(name, parent, x, y, z, scale=1, yaw=0) {
   return item
 }
 
-const presets = {
-  willow:{species:'Weeping Willow',seed:761,leaf:'#668743',tips:'#c6d865'},
-  cherry:{species:'Cherry Bloom',seed:984,leaf:'#f786ad',tips:'#fff1f0',leafSize:.19,spread:.68,bark:'#533432'},
-  pine:{species:'Japanese Black Pine',seed:103,leaf:'#204c3f',tips:'#86a944',leafSize:.23},
-  maple:{species:'Japanese Maple',seed:456,leaf:'#b9180b',tips:'#ff7023',leafSize:.2},
-  lime:{species:'Japanese Maple',seed:91,leaf:'#478327',tips:'#c8df45',leafSize:.2},
-}
 // Two-sided transmission through the thinner edges of sunlit foliage.
 export function transmitLeaves(shader){
   shader.fragmentShader=shader.fragmentShader
@@ -211,32 +242,41 @@ export function transmitLeaves(shader){
     `)
 }
 const trees=new Map()
-export function plant(scene,type,x,y,z,size,rotation=0) {
-  if(!trees.has(type)){
-    const source=new ThreeJSTreeGen({...presets[type],detail:'closeup',resolution:1024,barkResolution:1024})
-    const tree=new T.Group()
-    tree.add(...source.children.slice())
-    tree.scale.setScalar(1/source.recipe.height)
-      for(const part of tree.children) {
-        const foliage=part.name==='leaf'
-        part.material=new T.MeshLambertMaterial({
-          map:foliage&&type==='cherry'?maps.sakura:part.material.map,
-          vertexColors:true,
-          side:foliage?T.DoubleSide:T.FrontSide,
-          alphaTest:foliage?.34:0
-        })
-        if(foliage){
-          if(type==='cherry'){
-            part.material.color.setRGB(1.76,1.39,1.67)
-            part.material.emissive.setRGB(.051,.018,.023)
-          }
-          part.material.onBeforeCompile=transmitLeaves
-        }
-        part.castShadow=true
-        part.receiveShadow=true
-      }
-    trees.set(type,tree)
+const breezes=[]
+function prepareTree(type,source){
+  const tree=new T.Group()
+  tree.add(...source.children.slice())
+  tree.scale.setScalar(1/source.recipe.height)
+  for(const part of tree.children){
+    const foliage=part.name==='leaf'
+    const albedo=source.maps[part.name].albedo
+    part.material=new T.MeshLambertMaterial({
+      map:albedo,
+      vertexColors:true,
+      side:foliage?T.DoubleSide:T.FrontSide,
+      alphaTest:foliage?.43:0
+    })
+    if(!foliage)continue
+    if(type==='cherry')roundCherryPetals(part.geometry)
+    part.layers.set(1)
+    const wind=attachTreeWind(part,{height:source.recipe.height})
+    const sway=part.material.onBeforeCompile
+    part.material.onBeforeCompile=function(shader,renderer){
+      sway.call(this,shader,renderer)
+      transmitLeaves(shader)
+    }
+    breezes.push({wind,strength:type==='willow'?.276:.168})
   }
+  trees.set(type,tree)
+}
+
+export function breeze(time){
+  for(const {wind,strength} of breezes){
+    wind.update(time,strength,{direction:26,speed:.72,flutter:.72})
+  }
+}
+
+export function plant(scene,type,x,y,z,size,rotation=0) {
   const tree=trees.get(type).clone()
   tree.name=presets[type].species
   tree.position.set(x,y,z)

@@ -1,11 +1,22 @@
 import {rockShape, rockMaterial, mineralNoise} from './rockery.js'
 import {scatterLitter} from './litter.js'
-import {distanceToPaving,onPath,walks} from './walk.js'
+import {distanceToPaving,onPath,walks,walkHeight} from './walk.js'
 import * as T from 'three'
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
+import {ImprovedNoise} from 'three/addons/math/ImprovedNoise.js'
 import { maps, model, plant, rand, tau, transmitLeaves, v } from './assets.js'
 
 const {sin,cos,abs,max,min,hypot} = Math
+const terrainNoise=new ImprovedNoise()
+function foothills(x,z){
+  const distance=hypot(x,z)
+  const rise=T.MathUtils.smoothstep(distance,19,44)
+  if(!rise)return 0
+  const ridge=terrainNoise.noise(x*.088,12,z*.088)
+  const grove=terrainNoise.noise(x*.41,7,z*.41)
+  const canopy=terrainNoise.noise(x*1.92,2,z*1.92)
+  return rise*(3.25+1.76*ridge+.36*grove)+Math.sqrt(rise)*.18*canopy
+}
 const bank = (z,side) => 4.28+.82*sin(z*1.02+side*.45)-.031*z*z+.2*sin(2*z)
 export const margin = (x,z) => max(abs(x)-bank(z,Math.sign(x)), abs(z)-8.7+.52*sin(x))
 function ground(x,z) {
@@ -20,22 +31,34 @@ function ground(x,z) {
   // Keep the planting bed below the stone steps, including behind the dais.
   const outer=T.MathUtils.smoothstep(max(abs(x),abs(z)),16.2,22)
   const shoulder=distanceToPaving(x,z)
-  const hummocks=outer*T.MathUtils.smoothstep(shoulder,0,.85)*
+  const hummocks=outer*(1-T.MathUtils.smoothstep(outer,0,1)*.82)*T.MathUtils.smoothstep(shoulder,0,.85)*
     (.68+.28*sin(x*.86+z*.22)+.25*cos(z*.94-x*.34)+undulation)
   const approach=(1-T.MathUtils.smoothstep(abs(z),.98,1.42))*(1-T.MathUtils.smoothstep(abs(x),8.24,8.8))
   const edge=.553-.1*approach+.012*sin(4*x-z)*cos(5*z)
   const grade=T.MathUtils.lerp(min(level,edge),level,T.MathUtils.smoothstep(shoulder,.05,1.05))
   const yardHeight=T.MathUtils.lerp(grade,edge,T.MathUtils.smoothstep(d,.18,1.1)*(1-T.MathUtils.smoothstep(shoulder,0,.4)))
-  return Math.min(yardHeight,.29+.6*T.MathUtils.smoothstep(hypot(x+3.32,z+6.34),2.75,3.7))+hummocks
+  return Math.min(yardHeight,.29+.6*T.MathUtils.smoothstep(hypot(x+3.32,z+6.34),2.75,3.7))+hummocks+foothills(x,z)
+}
+
+export function landingHeight(x,z){
+  if(abs(z)<.93 && abs(x)<4.48)return walkHeight(x,z)
+  if(distanceToPaving(x,z)===0){
+    if(abs(x)>9.78 && abs(z)<.93)return .64+.12*max(0,3-abs(Math.round((abs(x)-10.013)/.466)-2))
+    return walkHeight(x,z)+.006
+  }
+  return max(0,ground(x,z))
 }
 
 function addTerrain(scene) {
-  const geo=new T.PlaneGeometry(44,44,384,384).rotateX(-Math.PI/2)
+  // Preserve the central 384 cells, then spread the outer rows progressively
+  // into the mountains. All four sides share vertices with the garden floor.
+  const geo=new T.PlaneGeometry(66,66,576,576).rotateX(-Math.PI/2)
+  const extend=value=>value+Math.sign(value)*.48*max(0,abs(value)-22)**2
   const {position,uv}=geo.attributes
   const colors=[]
   for(let i=0;i<position.count;i++){
-    const x=position.getX(i), z=position.getZ(i), y=ground(x,z)
-    position.setY(i,y)
+    const x=extend(position.getX(i)),z=extend(position.getZ(i)),y=ground(x,z)
+    position.setXYZ(i,x,y,z)
     uv.setXY(i,x*.92,z*.92)
     const value=.86+.23*sin(x*1.8+z)*sin(z)
     colors.push(value, value*1.15, value*.88)
@@ -48,10 +71,20 @@ function addTerrain(scene) {
     shader.vertexShader='varying float height;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nheight=position.y;')
     shader.fragmentShader=mineralNoise+'uniform sampler2D bed; varying float height;\n'+shader.fragmentShader.replace(
       '#include <map_fragment>',`#include <map_fragment>
-      vec3 riverbed=texture2D(bed,vMapUv*.36).rgb*vec3(.17,.42,.29)+vec3(.003,.022,.017);
+      // Shallow gravel picks up local lantern light. Red light falls off
+      // first as the bed slopes down into the deeper part of the pond.
+      float depthBelow=max(0.,-height);
+      vec3 transmission=exp(-depthBelow*vec3(2.1,.53,.71));
+      vec3 gravel=texture2D(bed,vMapUv*.36).rgb;
+      vec3 riverbed=(gravel*vec3(.55,.51,.4)+vec3(.016,.03,.024))*transmission;
       float soilNoise=sediment(vMapUv);
       float damp=smoothstep(-.09,.0,height)*(1.-smoothstep(.04,.37,height+.24*soilNoise));
       diffuseColor.rgb*=vec3(1.+soilNoise,1.+.77*soilNoise,1.+.53*soilNoise)*(1.-.42*damp);
+      float woodland=smoothstep(15.2,19.,length(vMapUv));
+      float crowns=grit(vMapUv*.56)+.9*grit(vMapUv*2.6)+.61*grit(vMapUv*7.9);
+      vec3 grove=mix(vec3(.004,.017,.009),vec3(.035,.078,.024),smoothstep(-.39,.56,crowns));
+      float haze=smoothstep(23.,56.,length(vMapUv))*.52;
+      diffuseColor.rgb=mix(diffuseColor.rgb,mix(grove,vec3(.066,.115,.16),haze),woodland);
       diffuseColor.rgb=mix(riverbed,diffuseColor.rgb,smoothstep(-.12,.26,height));`)
       .replace('#include <roughnessmap_fragment>','float roughnessFactor=mix(roughness,.24,damp);')
   }
@@ -191,7 +224,7 @@ function groundCover(scene){
   leaf.computeVertexNormals()
   const green=new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true})
   green.onBeforeCompile=transmitLeaves
-  batch(scene,leaf,green,leaves)
+  foliageBatches(scene,leaf,green,leaves,true)
   const pebble=new T.SphereGeometry(1,21,14)
   const pos=pebble.attributes.position
   for(let i=0;i<pos.count;i++){
@@ -200,7 +233,7 @@ function groundCover(scene){
     pos.setXYZ(i,x*scale,Math.min(.83,y*scale+.13*x),z*scale)
   }
   pebble.computeVertexNormals()
-  batch(scene,pebble,new T.MeshStandardMaterial({map:maps.granite,roughness:.76}),stones)
+  foliageBatches(scene,pebble,new T.MeshStandardMaterial({map:maps.granite,roughness:.76}),stones,true)
 }
 
 function sedges(scene){
@@ -232,6 +265,19 @@ function sedges(scene){
   blade.setAttribute('color',new T.Float32BufferAttribute(tones,3))
   blade.computeVertexNormals()
   batch(scene,blade,new T.MeshLambertMaterial({side:T.DoubleSide,vertexColors:true}),grass,false)
+}
+
+// Keep dense leaf geometry local to each view, including the pond reflection.
+function foliageBatches(scene,geometry,material,items,shadows){
+  const sectors=Array.from({length:12},()=>[])
+  for(const item of items){
+    const angle=Math.atan2(item[2],item[0])
+    const sector=Math.round(angle*sectors.length/tau)
+    sectors[(sector+sectors.length)%sectors.length].push(item)
+  }
+  for(const sector of sectors){
+    if(sector.length)batch(scene,geometry,material,sector,shadows)
+  }
 }
 
 function gardenPlants(scene){
@@ -312,6 +358,13 @@ function gardenPlants(scene){
   for(let i=0;i<21;i++){
     bush(-4+i*.59,-17.24-1.97*rand(),.43+rand()*.67,i%6===0)
   }
+  // Irregular thickets screen the transition from the planted gardens to
+  // the wooded foothills in the sightlines through all twelve openings.
+  for(let i=0;i<92;i++){
+    const angle=i*tau/92+.028*sin(i*1.7)
+    const radius=22.7+1.62*cos(13*angle)+rand()*2.8
+    bush(radius*sin(angle),radius*cos(angle),1.32+rand()*1.8,false)
+  }
   const petal=new T.PlaneGeometry(1,2,12,8)
   const petalPoints=petal.attributes.position
   const pigment=[]
@@ -342,7 +395,7 @@ function gardenPlants(scene){
     sprig.setXYZ(i,x*(1-y*y*.99),y,x*x*.58+y*y*.5)
   }
   shoot.computeVertexNormals()
-  batch(scene,shoot,new T.MeshLambertMaterial({side:T.DoubleSide}),shoots,false)
+  foliageBatches(scene,shoot,new T.MeshLambertMaterial({side:T.DoubleSide}),shoots,false)
   const tuft=new T.PlaneGeometry(1,1,8,10)
   const points=tuft.attributes.position
   for (let i=0;i<points.count;i++) points.setZ(i,.19-.53*(points.getX(i)**2+points.getY(i)**2))
@@ -350,7 +403,7 @@ function gardenPlants(scene){
   for (const [items,map] of [[leaves,maps.spray],[azaleas,maps.bloom]]) {
     const foliage=new T.MeshLambertMaterial({map,alphaTest:.36,side:T.DoubleSide})
     foliage.onBeforeCompile=transmitLeaves
-    batch(scene,tuft,foliage,items)
+    foliageBatches(scene,tuft,foliage,items,true)
   }
   const blade=new T.PlaneGeometry(2,1,2,10)
   const bladePoints=blade.attributes.position
@@ -632,13 +685,13 @@ export function landscape(scene) {
     ['cherry',-5.53,2.92,6.9,.5],['pine',6,-1.87,7.9,2.15],
     ['maple',6.9,3.2,6,3],['cherry',6,-7.6,6.3,3.1],
     ['lime',-6.7,-6.3,5,1.9],['pine',-7.4,-3,7.1,1.6],
-    ['maple',.14,-14.4,5.5,.9],['cherry',-4.9,7.8,5.2,.5],
+    ['maple',-.98,-14.8,5.5,.9],['cherry',-4.9,7.8,5.2,.5],
     ['lime',6.41,7.73,4.7,2],['willow',-4.4,-14.2,9.65,2.3],
   ]) trees.push(plant(scene,type,x,ground(x,z)-.12,z,h,angle))
   for(const [type,x,z,h] of [
     ['maple',-15.6,1.95,5.4],['pine',-18,-1.15,6.5],
     ['lime',15.2,-1.8,5.3],['cherry',17,1.76,6.8],
-    ['pine',3.67,-17.91,6.3],['maple',-1.8,19,6.7]
+    ['pine',4.63,-18.36,6.3],['maple',-1.8,19,6.7]
   ])trees.push(plant(scene,type,x,ground(x,z)-.13,z,h,x))
   scatterLitter(scene,[land,...rockSurfaces,pavement],trees)
   return {lanterns,bridge,trees,...architecture(scene,trees)}

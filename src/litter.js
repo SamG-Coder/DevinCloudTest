@@ -36,6 +36,75 @@ const species={
   pine:[.129,0x895620,0xbd8a40,0x865626]
 }
 
+// Start at vertices in each generated crown. A fixed pool per tree keeps
+// falling leaves and the extra petals released by tapping a cherry bounded.
+export function fallingLeaves(scene,trees,landingHeight){
+  const transform=new T.Object3D()
+  const material=new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide})
+  const groups=[]
+  for(const tree of trees){
+    const kind=tree.userData.kind
+    if(kind==='pine')continue
+    const cherry=kind==='cherry'
+    const count=cherry?34:10
+    const geometry=fallenLeaf(kind==='lime'?'maple':kind)
+    const mesh=new T.InstancedMesh(geometry,material,cherry?count+48:count)
+    mesh.frustumCulled=false
+    mesh.name=kind+' falling'
+    scene.add(mesh)
+    const crown=tree.getObjectByName('leaf')
+    crown.updateWorldMatrix(true,false)
+    const points=crown.geometry.attributes.position
+    const [size,...colors]=species[kind]
+    const drops=[]
+    for(let i=0;i<mesh.count;i++){
+      const start=v().fromBufferAttribute(points,Math.floor(rand()*points.count)).applyMatrix4(crown.matrixWorld)
+      const drift=.34+rand()*.8
+      const floor=landingHeight(start.x+drift,start.z+.32*drift)
+      const duration=Math.max(1,start.y-floor)/(.27+.22*rand())
+      const phase=rand()*tau
+      const period=duration+5+4*rand()
+      drops.push({start,drift,floor,phase,duration,period,offset:rand()*period,size:size*(.81+.49*rand())})
+      mesh.setColorAt(i,new T.Color(colors[i%colors.length]))
+    }
+    groups.push({tree,mesh,drops,count,burst:-Infinity})
+  }
+  function shake(tree,time){
+    const group=groups.find(group=>group.tree===tree)
+    if(group)group.burst=time
+  }
+  function update(time){
+    for(const {mesh,drops,count,burst} of groups){
+      mesh.count=time-burst<14?drops.length:count
+      for(let i=0;i<mesh.count;i++){
+        const {start,drift,floor,phase,duration,period,offset,size}=drops[i]
+        const extra=i>=count
+        const age=extra?time-burst-phase*.1:(time+offset)%period
+        const flight=extra?Math.min(10,duration*.62):duration
+        const progress=T.MathUtils.clamp(age/flight,0,1)
+        const wave=phase+age*1.53
+        const swing=Math.sin(Math.PI*progress)
+        const floating=floor===0 && age>=flight
+        const bob=floating?.005*Math.sin(wave):0
+        transform.position.set(
+          start.x+drift*progress+.27*swing*Math.sin(wave),
+          T.MathUtils.lerp(start.y,floor+.009,progress)+.045*swing*Math.sin(wave*2)+bob,
+          start.z+.32*drift*progress+.23*swing*Math.cos(.81*wave)
+        )
+        const tilt=1-T.MathUtils.smoothstep(progress,.85,1)
+        transform.rotation.set(.71*tilt*Math.cos(wave),phase+progress*7+4*bob,tilt*Math.sin(2.1*wave),'YXZ')
+        const end=extra?13:period
+        const fade=T.MathUtils.smoothstep(age,0,.42)*(1-T.MathUtils.smoothstep(age,end-2,end))
+        transform.scale.setScalar(size*fade)
+        transform.updateMatrix()
+        mesh.setMatrixAt(i,transform.matrix)
+      }
+      mesh.instanceMatrix.needsUpdate=true
+    }
+  }
+  return {update,shake}
+}
+
 export function scatterLitter(scene,surfaces,trees){
   const groups=new Map()
   const up=v(0,1,0), a=v(), b=v(), c=v(), normal=v(), point=v()

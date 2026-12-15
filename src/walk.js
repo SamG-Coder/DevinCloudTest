@@ -64,18 +64,26 @@ export function walker(){
   const held=new Set()
   const stick=new Vector2()
   const direction=new Vector2()
-  let x,z,yaw,pitch
+  const velocity=new Vector2()
+  let x,z,yaw,pitch,targetYaw,targetPitch,height
+  function ease(value,target,rate,dt){
+    return Math.abs(target-value)<.00001?target:MathUtils.damp(value,target,rate,dt)
+  }
   const clear=()=>{
     held.clear()
     stick.set(0,0)
+    velocity.set(0,0)
+    targetYaw=yaw
+    targetPitch=pitch
   }
   window.addEventListener('blur',clear)
   window.addEventListener('keyup',e=>held.delete(e.key.toLowerCase()))
   return {
     stick, clear,
     enter(view){
-      clear()
       ;[x,z,yaw,pitch]=entrances[view]
+      height=walkHeight(x,z)
+      clear()
     },
     key(key){
       if(!['a','d','w','s','arrowleft','arrowright','arrowup','arrowdown'].includes(key))return false
@@ -83,25 +91,36 @@ export function walker(){
       return true
     },
     look(dx,dy){
-      yaw-=dx*.005
-      pitch=MathUtils.clamp(pitch-dy*.005,-1.33,1.3)
+      targetYaw-=dx*.003
+      targetPitch=MathUtils.clamp(targetPitch-dy*.003,-1.33,1.3)
     },
     move(dt){
       const left=Number(held.has('arrowleft'))-Number(held.has('arrowright'))
-      yaw+=left*dt*1.65
+      const oldYaw=yaw,oldPitch=pitch,oldHeight=height
+      targetYaw+=left*dt*1.65
+      yaw=ease(yaw,targetYaw,18,dt)
+      pitch=ease(pitch,targetPitch,18,dt)
       const right=Number(held.has('d'))-Number(held.has('a'))
       const forward=Number(held.has('w')||held.has('arrowup'))-Number(held.has('s')||held.has('arrowdown'))
       direction.set(right,-forward).add(stick).clampLength(0,1)
-      if(direction.lengthSq()===0)return left!==0
-      const dx=(direction.x*Math.cos(yaw)+direction.y*Math.sin(yaw))*dt*2.1
-      const dz=(direction.y*Math.cos(yaw)-direction.x*Math.sin(yaw))*dt*2.1
+      // Integrate the damped velocity over this frame, including the coast
+      // after releasing a key. This keeps travel independent of frame rate.
+      const rate=direction.lengthSq()>0?10:14
+      const gain=1-Math.exp(-rate*dt)
+      const side=direction.x*dt+(velocity.x-direction.x)*gain/rate
+      const ahead=direction.y*dt+(velocity.y-direction.y)*gain/rate
+      velocity.lerp(direction,gain)
+      if(velocity.distanceToSquared(direction)<1e-9)velocity.copy(direction)
+      const dx=(side*Math.cos(yaw)+ahead*Math.sin(yaw))*2.1
+      const dz=(ahead*Math.cos(yaw)-side*Math.sin(yaw))*2.1
       const oldX=x,oldZ=z
       if(onPath(x+dx,z))x+=dx
       if(onPath(x,z+dz))z+=dz
-      return left!==0 || oldX!==x || oldZ!==z
+      height=ease(height,walkHeight(x,z),13,dt)
+      return oldYaw!==yaw || oldPitch!==pitch || oldHeight!==height || oldX!==x || oldZ!==z
     },
     pose(camera,zoom){
-      camera.position.set(x,walkHeight(x,z)+1.57,z)
+      camera.position.set(x,height+1.57,z)
       camera.rotation.set(pitch,yaw,0,'YXZ')
       camera.aspect=innerWidth/innerHeight
       camera.fov=MathUtils.clamp((camera.aspect<1?78:65)/zoom,28,90)

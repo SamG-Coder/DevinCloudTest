@@ -21,6 +21,7 @@ export function lighting(scene,actors,lanterns,silk,renderer){
   const rim=new T.DirectionalLight()
   rim.position.set(2,4,-8)
   scene.add(sun,hemi,rim)
+  scene.traverse(item=>{if(item.isLight)item.layers.enable(1)})
   const fill=new T.HemisphereLight()
   const glimmer=new T.DirectionalLight()
   glimmer.position.set(-5,7,-4)
@@ -40,6 +41,13 @@ export function lighting(scene,actors,lanterns,silk,renderer){
     lanterns.push({paper,item,lit:true})
   }
   for(const lamp of lanterns){
+    // The bed receives the bank lights in the garden pass. Carry the
+    // transmitted light into the separate pass for fish swimming below it.
+    if(lamp.bulb){
+      lamp.underwater=lamp.bulb.clone()
+      lamp.underwater.color.set(0xffbb74)
+      actors.add(lamp.underwater)
+    }
     const glow=new T.Sprite(new T.SpriteMaterial({map,color:0xff942f,depthWrite:false,blending:T.AdditiveBlending}))
     glow.position.copy(lamp.bulb?.position ?? lamp.item.position)
     glow.material.depthTest=true
@@ -50,7 +58,7 @@ export function lighting(scene,actors,lanterns,silk,renderer){
   }
   let mood=0
   function lamps() {
-    for (const {paper,lit,bulb,glow,item} of lanterns){
+    for (const {paper,lit,bulb,underwater,glow,item} of lanterns){
       const power=lit?moods[mood].light:0
       glow.material.opacity=power*.091
       glow.position.copy(bulb?.position ?? item.position)
@@ -58,6 +66,7 @@ export function lighting(scene,actors,lanterns,silk,renderer){
       if(bulb){
         paper.material.emissive.setRGB(1,.42,.09).multiplyScalar(power*1.7)
         bulb.intensity=power
+        underwater.intensity=power*.46
       }else{
         paper.material.emissive.setRGB(.72,.038,.001).multiplyScalar(power*.54)
       }

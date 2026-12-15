@@ -26,6 +26,9 @@ export class GardenRenderer {
     this.reflection=target(true)
     this.sample=target(true)
     this.sample.depthTexture=new T.DepthTexture(1,1,T.UnsignedIntType)
+    this.canopy=target(true)
+    this.canopy.depthTexture=new T.DepthTexture(1,1,T.UnsignedIntType)
+    this.history=target()
     this.previous=target()
     this.next=target()
     this.composite=target(true)
@@ -100,15 +103,51 @@ export class GardenRenderer {
         ivec2 pixel=ivec2(gl_FragCoord.xy);
         vec3 base=surfaceAt(pixel);
         vec3 lit=indirect(base);
-        vec4 current=vec4(finiteLight(lit)?lit:base,1.);
+        vec4 current=vec4(finiteLight(lit)?lit:base,float(texelFetch(depth,pixel,0).r<1.));
         gl_FragColor=weight==1.?current:mix(texelFetch(history,pixel,0),current,weight);
       }`,{currentFrame:{value:this.sample.texture},depth:{value:this.sample.depthTexture},history:{value:null},weight:{value:1},halfFov:{value:new T.Vector2()},phase:{value:0}})
+    this.weather=quad(`
+      uniform sampler2D garden,depth,canopy,leafDepth,history;
+      uniform mat4 worldFromClip;
+      uniform vec3 mistColor;
+      uniform float weight;
+      // Anchor the mist to the four walls even while walking out of the gate.
+      vec3 valleyMist(vec3 color,float z){
+        if(z>=1.)return color;
+        vec4 world=worldFromClip*vec4(vec3(coord,z)*2.-1.,1.);
+        vec3 p=world.xyz/world.w;
+        vec2 beyond=max(abs(p.xz-vec2(0.,2.75))-vec2(11.,13.25),0.);
+        float outside=length(beyond);
+        if(outside<2.)return color;
+        float drift=sin(.39*p.x+.16*p.z)+.52*sin(.72*p.z-.23*p.x);
+        float low=1.-smoothstep(2.,10.,p.y+drift);
+        float bank=smoothstep(2.,16.,outside+drift*1.3);
+        float veil=bank*low*(.63+.32*smoothstep(12.,32.,outside));
+        return mix(color,mistColor,veil);
+      }
+      void main(){
+        ivec2 pixel=ivec2(gl_FragCoord.xy);
+        vec4 land=texelFetch(garden,pixel,0);
+        float z=texelFetch(depth,pixel,0).r;
+        float leaf=texelFetch(leafDepth,pixel,0).r;
+        vec3 moving=texelFetch(canopy,pixel,0).rgb;
+        if(any(isnan(moving))||any(isinf(moving)))moving=land.rgb;
+        vec3 color=leaf<z ? moving : land.rgb+(1.-land.a)*moving;
+        color=valleyMist(color,min(z,leaf));
+        if(weight<1.){
+          vec3 last=texelFetch(history,pixel,0).rgb;
+          color=mix(last,color,weight);
+        }
+        gl_FragColor=vec4(color,1.);
+      }`,{garden:{value:null},depth:{value:this.sample.depthTexture},canopy:{value:this.canopy.texture},
+        leafDepth:{value:this.canopy.depthTexture},history:{value:null},worldFromClip:{value:new T.Matrix4()},
+        mistColor:{value:new T.Color()},weight:{value:1}})
     this.restore=quad(`
-      uniform sampler2D surface,depth;
+      uniform sampler2D surface,depth,leafDepth;
       void main(){
         gl_FragColor=texelFetch(surface,ivec2(gl_FragCoord.xy),0);
-        gl_FragDepth=texture2D(depth,coord).r;
-      }`,{surface:{value:null},depth:{value:this.sample.depthTexture}},true)
+        gl_FragDepth=min(texture2D(depth,coord).r,texture2D(leafDepth,coord).r);
+      }`,{surface:{value:null},depth:{value:this.sample.depthTexture},leafDepth:{value:this.canopy.depthTexture}},true)
     this.display=quad(`
       uniform sampler2D frame;
       void main(){
@@ -126,19 +165,22 @@ export class GardenRenderer {
     this.resize()
   }
   resize(){
-    const scale=Math.min(devicePixelRatio,1.65,1920/innerWidth,1550/innerHeight)
+    const limit=this.renderer.capabilities.maxTextureSize
+    const scale=Math.min(devicePixelRatio,limit/innerWidth,limit/innerHeight,Math.sqrt(8294400/(innerWidth*innerHeight)))
     const w=Math.round(innerWidth*scale),h=Math.round(innerHeight*scale)
     this.renderer.setSize(w,h,false)
-    for (const target of [this.sample,this.previous,this.next,this.composite]) target.setSize(w,h)
+    for (const target of [this.sample,this.canopy,this.history,this.previous,this.next,this.composite]) target.setSize(w,h)
     this.reflection.setSize(Math.ceil(w*.78),Math.ceil(h*.78))
     this.reset()
   }
   reset(light=true){
     this.frame=0
+    this.windFrame=0
     if(light) this.renderer.shadowMap.needsUpdate=true
   }
   reflect(scene,camera){
     const mirror=camera.clone()
+    mirror.layers.enable(1)
     mirror.position.y*=-1
     mirror.rotation.order='YXZ'
     mirror.rotation.x*=-1
@@ -174,9 +216,31 @@ export class GardenRenderer {
       this.next=this.previous
       this.previous=swap
     }
+    // Layer 1 keeps the sky and wind moving after static TAA converges.
+    // Reuse the spare TAA buffer for a shorter history on moving edges.
+    const {width,height}=this.canopy
+    const [dx,dy]=jitter[this.windFrame%jitter.length]
+    camera.layers.set(1)
+    camera.setViewOffset(width,height,dx,dy,width,height)
+    gl.setRenderTarget(this.canopy)
+    gl.clear()
+    gl.render(scene,camera)
+    camera.clearViewOffset()
+    camera.layers.set(0)
+    const weather=this.weather.material.uniforms
+    weather.worldFromClip.value.multiplyMatrices(camera.matrixWorld,camera.projectionMatrixInverse)
+    weather.mistColor.value.copy(scene.fog.color).multiplyScalar(.68)
+    weather.garden.value=this.previous.texture
+    weather.history.value=this.history.texture
+    weather.weight.value=1/Math.min(++this.windFrame,3)
+    gl.setRenderTarget(this.next)
+    this.weather.render(gl)
+    const spare=this.history
+    this.history=this.next
+    this.next=spare
     gl.setRenderTarget(this.composite)
     gl.clear()
-    this.restore.material.uniforms.surface.value=this.previous.texture
+    this.restore.material.uniforms.surface.value=this.history.texture
     this.restore.render(gl)
     gl.render(actors,camera)
     gl.setRenderTarget(null)

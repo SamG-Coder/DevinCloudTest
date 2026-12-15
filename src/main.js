@@ -1,8 +1,9 @@
 import * as T from 'three'
-import {load} from './assets.js'
-import {landscape,margin} from './landscape.js'
+import {load,breeze} from './assets.js'
+import {landscape,margin,landingHeight} from './landscape.js'
 import {lighting} from './light.js'
-import {pond,fallingPetals} from './pond.js'
+import {pond} from './pond.js'
+import {fallingLeaves} from './litter.js'
 import {GardenRenderer} from './render.js'
 import {pose,views} from './views.js'
 import {walker} from './walk.js'
@@ -20,8 +21,8 @@ let mood=Math.max(0,['day','dusk','night'].indexOf(params.get('time')))
 await load()
 const garden=landscape(scene)
 const light=lighting(scene,actors,garden.lanterns,garden.lamps,display.renderer)
-const pool=pond(actors,display.reflection)
-const petals=fallingPetals(actors)
+const pool=pond(actors,display.reflection,display.sample.depthTexture,garden.lanterns)
+const leaves=fallingLeaves(actors,garden.trees,landingHeight)
 let elapsed=0
 let last=performance.now()
 let azimuth=0,elevation=0,zoom=1
@@ -32,17 +33,35 @@ const trail=[]
 const controls=navigation({back,visit:changeView,toggleWalk,cycleLight:()=>changeLight(mood+1),stick:walk.stick})
 
 function sync(){
+  canvas.classList.toggle('walking',walking)
+  if(!walking && document.pointerLockElement===canvas)document.exitPointerLock()
   controls.update(view,mood,walking,walking || trail.length>0)
 }
 
 function toggleWalk(){
   walking=!walking
-  if(walking)walk.enter(view)
-  else walk.clear()
+  if(walking){
+    walk.enter(view)
+    if(matchMedia('(pointer:fine)').matches && canvas.requestPointerLock){
+      // Drag-to-look remains available if the browser declines capture.
+      canvas.requestPointerLock()?.catch(()=>{})
+    }
+  }else walk.clear()
   drag=null
   sync()
   updateCamera()
 }
+
+let locked=false
+document.addEventListener('pointerlockchange',()=>{
+  const wasLocked=locked
+  locked=document.pointerLockElement===canvas
+  if(locked && !walking)document.exitPointerLock()
+  if(wasLocked && !locked && walking)toggleWalk()
+})
+document.addEventListener('mousemove',event=>{
+  if(locked && walking)walk.look(event.movementX,event.movementY)
+})
 
 function back(){
   if(walking)return toggleWalk()
@@ -82,6 +101,7 @@ function changeLight(index){
 }
 function tap(event){
   const ray=new T.Raycaster()
+  ray.layers.enable(1) // Include the animated crowns when shaking a cherry.
   ray.setFromCamera({x:event.clientX/innerWidth*2-1,y:1-event.clientY/innerHeight*2},camera)
   // Only intersect pickable objects once on release, never on pointer move.
   const objects=[pool.surface, ...garden.lanterns.map(l=>l.item), ...garden.trees,
@@ -102,7 +122,7 @@ function tap(event){
       light.lamps()
       display.reset(false)
     }else if(root.userData.kind==='cherry'){
-      petals.shake(root,elapsed)
+      leaves.shake(root,elapsed)
     }else if(walking)return
     else if(root===garden.bridge)changeView(2)
     else if(root===garden.pavilion)changeView(3)
@@ -113,6 +133,10 @@ function tap(event){
 }
 canvas.addEventListener('pointerdown',e=>{
   if(controls.close() || drag || (!walking && !e.isPrimary))return
+  if(locked){
+    tap({clientX:innerWidth/2,clientY:innerHeight/2})
+    return
+  }
   canvas.setPointerCapture(e.pointerId)
   drag={id:e.pointerId,x:e.clientX,y:e.clientY,azimuth,elevation,moved:false}
 })
@@ -125,7 +149,6 @@ canvas.addEventListener('pointermove',e=>{
     walk.look(dx,dy)
     drag.x=e.clientX
     drag.y=e.clientY
-    updateCamera()
     return
   }
   const arc=[.39,.82,.29,.36,.34][view]
@@ -176,9 +199,10 @@ function draw(now){
   const dt=Math.max(0,(now-last)*.001)
   last=now
   elapsed+=dt
+  breeze(elapsed)
   if(walking && walk.move(Math.min(dt,.12)))updateCamera()
   pool.update(elapsed,dt,mood)
-  petals.update(elapsed,mood)
+  leaves.update(elapsed)
   display.draw(scene,actors,camera)
   canvas.dataset.frame=display.frame
   if(!ready){

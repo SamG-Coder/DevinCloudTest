@@ -11,6 +11,9 @@ export function navigation({back,visit,toggleWalk,cycleLight,stick}){
   const pad=document.querySelector('#stick')
   const touch=matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints>0
   let timer
+  document.addEventListener('pointerlockchange',()=>{
+    if(document.pointerLockElement)help.textContent='WASD to move · Mouse to look · Esc to exit'
+  })
   function close(){
     if(menu.hidden)return false
     menu.hidden=true
