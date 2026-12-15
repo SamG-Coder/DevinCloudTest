@@ -22,7 +22,7 @@ Follow the stone paths through the moon gate, cross the red bridge or watch ten 
 Use Node.js 24 and a browser with WebGL 2 and hardware acceleration. The repository includes all seven exported models.
 
 ```sh
-git clone https://github.com/Sam-G-Coder/DevinCloudTest.git
+git clone https://github.com/SamG-Coder/DevinCloudTest.git
 cd DevinCloudTest
 npm ci
 npm run dev
@@ -38,13 +38,13 @@ npm run preview
 ## How the garden works
 
 - **Three.js 0.187.0** renders the garden. Nine jittered samples smooth stationary geometry. A shorter history keeps the moving canopy and sky responsive. The renderer uses screen-space bounce light, contact shading and a mirrored camera for the pond. [Rendering](src/render.js) · [Water](src/pond.js)
-- **ProcThreeTree 2.14.0** generates close-up tree meshes from five seeded presets. Edit the species, seed and colours in the presets, then rebuild to refresh the leaf and bark textures. The cherry petals keep the original attachment points and wind weights. [Tree presets](src/trees.js) · [ProcThreeTree release](https://github.com/Sam-G-Coder/ProcThreeTree/releases/tag/v2.14.0)
+- **ProcThreeTree 2.14.0** generates close-up tree meshes from five seeded presets. Edit the species, seed and colours in the presets, then rebuild to refresh the leaf and bark textures. The cherry petals keep the original attachment points and wind weights. [Tree presets](src/trees.js) · [ProcThreeTree release](https://github.com/SamG-Coder/ProcThreeTree/releases/tag/v2.14.0)
 - **GLSL and procedural geometry** create the moving clouds, mist, foothills and limestone peaks. The sky and distant terrain are generated in the scene. [Atmosphere](src/sky.js) · [Landscape](src/landscape.js)
 - **Vite 7.3.8 and Sharp 0.34.5** bundle the site and bake the tree colour maps to WebP. The build gzips the GLBs into `.glb.bin` files. The browser expands them with `DecompressionStream`. [Build script](pack.js)
 
 ## Rebuild a model with BlenderCLI
 
-The models were built with [BlenderCLI v0.4.0](https://github.com/Sam-G-Coder/BlenderCLI/releases/tag/v0.4.0) on Linux x64. The release requires glibc 2.38 or newer. Download the Linux archive and `SHA256SUMS.txt`, verify the checksum and extract the entire archive. The bundled `cli/PLATFORMS.md` lists the required system packages.
+The models were built with [BlenderCLI v0.4.0](https://github.com/SamG-Coder/BlenderCLI/releases/tag/v0.4.0) on Linux x64. The release requires glibc 2.38 or newer. Download the Linux archive and `SHA256SUMS.txt`, verify the checksum and extract the entire archive. The bundled `cli/PLATFORMS.md` lists the required system packages.
 
 From the garden repository, point `BLENDERCLI` at the extracted executable. This example rebuilds the bridge and replaces `public/bridge.glb`.
 
@@ -72,3 +72,7 @@ In **Settings → Pages → Build and deployment**, select **GitHub Actions** as
 ## Development time
 
 The first version took about **1 hour 35 minutes** of elapsed time on 15 December 2026, from initial tool setup through the final lighting pass and browser checks. That included generating visual references, modeling and auditing the assets, building the interactive scene and setting up GitHub Pages.
+
+## License
+
+[MIT](LICENSE) © 2026 SamG-Coder and contributors.
