@@ -1,6 +1,6 @@
 """Build individual editable assets with BlenderCLI 0.4.0. Usage: blendercli models.py bridge"""
 from pathlib import Path
-from math import atan, cos, pi, sin, tau
+from math import atan2, atan, cos, pi, sin, tau
 import sys
 import json
 import bpy
@@ -39,7 +39,7 @@ def finish(obj, paint, bevel=0):
             p.use_smooth = False
         edge = obj.modifiers.new('Worn edges', 'BEVEL')
         edge.width = bevel
-        edge.segments = 2
+        edge.segments = 4
         edge.harden_normals = True
         obj.modifiers.new('Face normals','WEIGHTED_NORMAL')
     return obj
@@ -65,7 +65,7 @@ def profile(name, rows, paint, location=(0,0,0), sides=40, steps=1, bevel=0):
     return finish(obj,paint,bevel)
 
 def oval(name, loc, size, paint):
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=24,ring_count=16,location=loc)
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=36,ring_count=24,location=loc)
     part=bpy.context.object
     part.name=name
     part.scale=size
@@ -80,15 +80,16 @@ def beam(name, y, z, width, height, paint):
     # Sweep the constant rectangular timber section along X, following the deck parabola.
     vertices=[]
     faces=[(3,2,1,0)]
-    for i in range(49):
-        x=-4.5+9*i/48
+    sections=112
+    for i in range(sections+1):
+        x=-4.5+9*i/sections
         for a,b in [(-1,-1),(1,-1),(1,1),(-1,1)]:
             vertices.append((x,y+a*width/2,arch(x)+z+b*height/2))
         if i:
             for j in range(4):
                 a,b=4*i+j,4*i+(j+1)%4
                 faces.append((a-4,b-4,b,a))
-    faces.append(tuple(range(192,196)))
+    faces.append(tuple(range(4*sections,4*sections+4)))
     return finish(shape.make_mesh(name if name not in bpy.data.objects else name+" far",vertices,faces),paint,min(.018,height*.15))
 
 def bridge():
@@ -114,7 +115,7 @@ def bridge():
                 profile('Pillar'+str(side)+'_'+str(i),[(-.06,.13),(1.05,.13)],'Lacquer',(x,y,z),48)
                 for start,h,r,metal in [(0,.14,.142,'Bronze'),(.14,.035,.146,'Gilt'),(.97,.16,.14,'Bronze'),(1.11,.05,.144,'Gilt')]:
                     profile('Collar',[(start,r),(start+h,r)],metal,(x,y,z))
-                profile('Giboshi',[(1.16,.105),(1.2,.08),(1.27,.119),(1.34,.105),(1.42,.031),(1.46,.009)],'Gilt',(x,y,z),48,4)
+                profile('Giboshi',[(1.16,.105),(1.173,.111),(1.18,.11),(1.187,.083),(1.2,.08),(1.23,.104),(1.27,.119),(1.304,.12),(1.34,.105),(1.38,.065),(1.42,.031),(1.46,.009)],'Gilt',(x,y,z),48,4)
             if i%4==0:
                 oval('Boss',(x,y+side*.128,z+.67),(.066,.016,.066),'Gilt')
                 oval('Inset',(x,y+side*.143,z+.67),(.038,.009,.038),'Bronze')
@@ -131,7 +132,7 @@ def bridge():
 
 def lantern():
     profile('Plinth',[(0,.46),(.14,.46),(.17,.42),(.22,.42),(.26,.32)],'Granite',sides=6,bevel=.011)
-    profile('Pedestal',[(.26,.23),(.29,.295),(.33,.293),(.365,.211),(.41,.18),(.8,.137),(.85,.157),
+    profile('Pedestal',[(.26,.23),(.29,.295),(.33,.293),(.365,.211),(.41,.18),(.47,.159),(.58,.139),(.71,.13),(.8,.137),(.85,.157),
                         (.87,.218),(.915,.219),(.934,.177),(.97,.23)],'Granite',steps=2)
     profile('Window sill',[(.96,.271),(1,.355),(1.08,.355),(1.1,.318)],'Lichen',sides=6,bevel=.008)
     profile('Light',[(1.10,.258),(1.42,.258)],'Paper',sides=6,bevel=.003)
@@ -144,13 +145,13 @@ def lantern():
         for z in [1.206,1.314]:
             block('Transom',(.23*cos(a),.23*sin(a),z),(.009,.26,.01),'Bronze',.001,a)
     profile('Lintel',[(1.42,.292),(1.47,.318)],'Granite',sides=6,bevel=.006)
-    roof=profile('Canopy',[(1.46,.417),(1.5,.553),(1.53,.564),(1.55,.413),(1.615,.253),(1.69,.147),(1.72,.113)],
-            'Lichen',sides=6,bevel=.009)
+    roof=profile('Canopy',[(1.46,.417),(1.5,.553),(1.53,.564),(1.55,.413),(1.573,.342),(1.615,.253),(1.652,.194),(1.69,.147),(1.72,.113)],
+            'Lichen',sides=6,bevel=.003)
     # The six roof corners turn up. Intermediate vertices keep the eave between them low.
     import bmesh
     bm=bmesh.new()
     bm.from_mesh(roof.data)
-    bmesh.ops.subdivide_edges(bm,edges=[e for e in bm.edges if abs(e.verts[0].co.z-e.verts[1].co.z)<1e-5],cuts=5,use_grid_fill=True)
+    bmesh.ops.subdivide_edges(bm,edges=[e for e in bm.edges if abs(e.verts[0].co.z-e.verts[1].co.z)<1e-5],cuts=9,use_grid_fill=True)
     for v in bm.verts:
         r=v.co.xy.length
         v.co.z+=.047*max(0,(r-.46)/.104)**2
@@ -164,8 +165,9 @@ def lantern():
 
 def koi():
     # Nose along local +X. Rotate loft axes from (breadth, height, length).
-    rows=[(-.39,.014,-.026,.024),(-.29,.036,-.039,.051),(-.12,.086,-.093,.113),
-          (.08,.109,-.122,.122),(.21,.099,-.102,.11),(.31,.071,-.078,.067),(.37,.023,-.04,.006)]
+    rows=[(-.39,.013,-.023,.023),(-.32,.026,-.031,.043),(-.22,.041,-.049,.068),
+          (-.12,.059,-.073,.088),(.015,.076,-.098,.103),(.107,.084,-.101,.108),
+          (.21,.079,-.089,.094),(.29,.063,-.071,.063),(.34,.041,-.052,.032),(.37,.018,-.038,.005)]
     verts,faces=shape.loft(rows,segments=88,steps=18)
     body=finish(shape.make_mesh('Kohaku',verts[:,[2,0,1]],faces),'Porcelain')
     for face in body.data.polygons:
@@ -177,20 +179,20 @@ def koi():
         if z>-.052 and any(((x-cx+edge)/rx)**2+((y-cy)/ry)**2<1 for cx,cy,rx,ry in [
             (.27,0,.079,.102),(.1,.047,.077,.1),(-.033,-.055,.072,.099),(-.214,0,.079,.065)]):
             face.material_index=1
-    oval('Lip',(.366,0,-.024),(.012,.037,.011),'Silk')
+    oval('Lip',(.366,0,-.024),(.012,.028,.01),'Silk')
     for s in [-1,1]:
-        whisker=profile('Barbel'+str(s),[(0,.004),(.039,.003),(.075,.0009)],'Silk',(.364,.027*s,-.023),8)
+        whisker=profile('Barbel'+str(s),[(0,.004),(.039,.003),(.075,.0009)],'Silk',(.364,.021*s,-.023),16)
         whisker.rotation_euler=(-s*.38,-2.2,0)
-        oval('Iris',(.288,.078*s,.026),(.022,.014,.021),'Gilt')
-        oval('Pupil',(.292,.087*s,.03),(.014,.01,.014),'Eye')
-        oval('Fin',(.051,s*.145,-.033),(.108,.045,.008),'Silk').rotation_euler.z=-s*.8
-        oval('Ventral',(-.135,s*.084,-.06),(.07,.029,.007),'Silk').rotation_euler.z=-s*.56
+        oval('Iris',(.288,.058*s,.019),(.015,.01,.015),'Gilt')
+        oval('Pupil',(.292,.069*s,.022),(.01,.005,.01),'Eye')
+        oval('Fin',(.084,s*.122,-.032),(.094,.041,.006),'Silk').rotation_euler.z=-s*.93
+        oval('Ventral',(-.135,s*.067,-.04),(.063,.026,.006),'Silk').rotation_euler.z=-s*.56
         tail=profile('Fork'+str(s),[(0,.017),(.075,.047),(.149,.038),(.252,.003)],'Silk',(-.35,0,0),32,5)
         tail.rotation_euler.y=-pi/2+s*.43
         tail.scale.y=.18
         for v in tail.data.vertices:
             v.co.x+=s*.018*sin(19*v.co.z)
-    oval('Dorsal',(-.065,0,.105),(.135,.009,.036),'Porcelain')
+    oval('Dorsal',(-.065,0,.093),(.139,.006,.029),'Porcelain')
 
 def lotus():
     for ring,(count,angle,length,paint) in enumerate([(10,1.29,.183,'Rose'),(9,.93,.159,'Blush'),(7,.61,.135,'Cream')]):
@@ -201,6 +203,7 @@ def lotus():
             for v in obj.data.vertices:
                 v.co.x=v.co.x*.14-.025*(v.co.z/length)**3-5*v.co.y**2
             obj.rotation_euler=(0,angle+.065*sin(i*4),yaw)
+    profile('Receptacle',[(.004,.01),(.026,.025),(.061,.033),(.073,.031)],'Pollen',sides=48,steps=3)
     oval('Seed pod',(0,0,.084),(.039,.039,.026),'Pollen')
     for i in range(16):
         a=i*tau/16
@@ -210,13 +213,18 @@ palette.update({'Tile':'353a41','Ridge':'565961','Lime':'fff6df','Red silk':'f32
                 'Carmine':'912719','Carving':'d6c3a6','Green bronze':'396055'})
 
 def silk():
-    profile('Shade',[(-.28,.14),(-.23,.245),(-.13,.319),(0,.344),(.13,.319),(.23,.245),(.28,.14)],'Red silk',sides=64,steps=4)
+    shade=profile('Shade',[(-.28,.14),(-.23,.245),(-.13,.319),(0,.344),(.13,.319),(.23,.245),(.28,.14)],'Red silk',sides=192,steps=8)
+    for vertex in shade.data.vertices:
+        x,y,z=vertex.co
+        fold=.0045*(1-cos(24*atan2(y,x))) * (1-(z/.28)**2)
+        vertex.co.x*=1+fold
+        vertex.co.y*=1+fold
     for i in range(24):
         angle=tau*i/24
-        rib=profile('Thread',[(-.272,.004),(.272,.004)],'Thread',sides=8)
+        rib=profile('Thread',[(-.272,.004),(.272,.004)],'Thread',sides=16)
         # Follow the shade surface in narrow sections.
         coords,faces=shape.loft([(z,.003,-.003,.003,r) for z,r in
-          [(-.27,.163),(-.23,.245),(-.13,.319),(0,.344),(.13,.319),(.23,.245),(.27,.163)]],segments=8,steps=4)
+          [(-.27,.163),(-.23,.245),(-.13,.319),(0,.344),(.13,.319),(.23,.245),(.27,.163)]],segments=16,steps=5)
         rib.data.clear_geometry()
         rib.data.from_pydata(coords.tolist(),[],faces)
         rib.rotation_euler.z=angle
@@ -229,14 +237,14 @@ def silk():
     for i in range(15):
         a=i*tau/15
         profile('Tassel',[(-.79+.014*sin(7*a),.009),(-.5,.007),(-.433,.006)],'Red silk',
-                (.026*cos(a),.026*sin(a),0),8,2).rotation_euler=(.03*sin(a),.025*cos(a),0)
+                (.026*cos(a),.026*sin(a),0),16,3).rotation_euler=(.03*sin(a),.025*cos(a),0)
 
 def canopy():
     # A hexagonal skirt with a concave rise and lifted tips requires angularly varying sections.
     verts=[]
     faces=[]
     n=6*48
-    rows=30
+    rows=60
     def point(row,k):
         t=row/rows
         sector=k//48
@@ -245,7 +253,7 @@ def canopy():
         r=.1+3.03*t
         x,y=[r*((1-u)*fn(a)+u*fn(b)) for fn in (cos,sin)]
         lift=.46*(2*u-1)**4*t**4
-        return Vector((x,y,4.26+1.47*(1-t)**2.2+lift))
+        return Vector((x,y,4.26+1.47*(1-t)**2.2+lift-.017*t*t*sin(pi*k/3)**2))
     for row in range(rows+1):
         for k in range(n):
             verts.append(point(row,k))
@@ -265,25 +273,38 @@ def canopy():
     finish(shape.make_mesh('Swooping tiles',verts,faces),'Tile')
     for k in range(0,n,3):
         ridge=k%48==0
-        points=[point(row,k) for row in range(2,rows+1)]
+        points=[point(row,k) for row in range(4,rows+1)]
         if ridge:
             points.extend([points[-1]+Vector((.106*cos(k*pi/144),.106*sin(k*pi/144),.19))])
+        else:
+            # Project rolled tile ends past the fascia with a flared ceramic lip.
+            rim=points[-1]
+            direction=(rim-points[-2]).normalized()
+            points.extend(rim+direction*d for d in (.025,.031,.058,.065,.07))
         vertices=[]
         quads=[]
-        sides=12 if ridge else 8
+        sides=32 if ridge else 24
         axis=Vector((-points[-1].y,points[-1].x,0)).normalized()
         for i,p in enumerate(points):
             tangent=(points[min(len(points)-1,i+1)]-points[max(i-1,0)]).normalized()
             cross=tangent.cross(axis).normalized()
             for j in range(sides):
                 a=tau*j/sides
-                radius=.068 if ridge else .035*(.3+.7*i/rows)
+                radius=.068
+                if not ridge:
+                    # Overlapping collars follow the roof slope every five courses.
+                    radius=.035*(.3+.7*(i+4)/rows)
+                    radius*=1+.16*(i%5==0)
+                    if i>rows-4:
+                        radius=(.037,.045,.045,.041,.032)[i-(rows-3)]
                 vertices.append(p+radius*(axis*cos(a)+cross*sin(a)))
                 if i:
                     l,m=i*sides+j,i*sides+(j+1)%sides
                     quads.append((l-sides,m-sides,m,l))
         quads.extend([tuple(reversed(range(sides))),tuple(range(len(vertices)-sides,len(vertices)))])
-        finish(shape.make_mesh('Roll'+str(k),vertices,quads),'Ridge')
+        roll=finish(shape.make_mesh('Roll'+str(k),vertices,quads),'Ridge')
+        for face in roll.data.polygons:
+            face.use_smooth=len(face.vertices)==4
     profile('Spire',[(5.47,.235),(5.67,.24),(5.74,.15),(5.77,.19),(5.82,.19),(5.87,.103),
                      (5.99,.182),(6.13,.11),(6.28,.009)],'Ridge',sides=32,steps=3)
 
@@ -316,10 +337,15 @@ def pavilion():
                 u=(j-3)*.262
                 panel(u-.131,z,.033,.35,'Carmine')
                 panel(u,z+.054,.162,.029,'Carmine')
-                panel(u+.068,z-.012,.029,.14,'Carmine')
+                panel(u+.068,z-.06,.029,.244,'Carmine')
                 panel(u-.068,z+.113,.029,.111,'Carmine')
             panel(.917,z,.033,.35,'Carmine')
     canopy()
+    for i in range(6):
+        a=i*pi/3
+        # Cap blocks carry the lifted hip on each stack of interlocking arms.
+        block('Bearing',(2.05*cos(a),2.05*sin(a),4.24),(.44,.31,.29),'Green bronze',.012,a)
+        block('Hip support',(2.25*cos(a),2.25*sin(a),4.35),(1.0,.166,.16),'Carmine',.012,a)
 
 def wall():
     # Extrude circular and octagonal openings through the actual wall.

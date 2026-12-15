@@ -41,22 +41,18 @@ function water(actors, reflection) {
         float d=length(delta);
         float crest=d-age*.54;
         float ring=sin(crest*86.)*exp(-98.*crest*crest)*(1.-smoothstep(.05,1.84,age));
-        offset+=delta/(d+.001)*ring*.014;
-        foam+=pow(max(0.,ring),4.)*.068;
+        offset+=delta/(d+.001)*ring*.008;
+        foam+=pow(max(0.,ring),4.)*.021;
       }
       vec2 uv=clip.xy/clip.w*.5+.5;
       vec3 view=normalize(cameraPosition-world);
       vec3 reflection=texture2D(mirror,clamp(vec2(uv.x,1.-uv.y)+offset,.002,.998)).rgb;
+      if(any(isnan(reflection)) || any(isinf(reflection)))reflection=vec3(.09,.12,.11);
       float fresnel=.18+.64*pow(1.-view.y,1.55);
       vec3 deep=vec3(.008,.057,.046);
       if(mood==1.) deep=vec3(.037,.128,.16);
       if(mood==2.) deep=vec3(.007,.057,.088);
       vec3 surface=mix(deep,reflection*vec3(1.03,.94,.83),fresnel);
-      // Thin moving caustic filaments fade away at glancing angles.
-      vec2 cell=p*7.+.5*sin(p.yx*5.+time*.6)+.27*cos(p*9.-time*.5);
-      float web=sin(cell.x+time*.41)+sin(cell.y-time*.24)+.4*sin(cell.x+cell.y);
-      float glint=exp(-18.*abs(web))*.14*view.y;
-      if(mood==0.) surface+=glint*vec3(.87,1.,.48);
       float sparkle=smoothstep(1.21,1.36,r)*(.35+.65*noise(p*2.));
       surface+=(foam+sparkle)*vec3(1.2,1.11,.83)*(mood==2.?.33:1.);
       gl_FragColor=vec4(surface,clamp(.31+fresnel*.78+foam,.3,.93));
@@ -83,10 +79,11 @@ export function pond(actors,reflection){
       mat.roughness=.32
       mat.onBeforeCompile=shader=>{
         shader.uniforms.swim=swim
-        const header='uniform vec4 swim; varying vec3 body; varying float fishHeight;\n'
+        const header='uniform vec4 swim; varying vec3 body,spine; varying float fishHeight;\n'
         shader.vertexShader=header+shader.vertexShader.replace('#include <begin_vertex>',`
           #include <begin_vertex>
           body=position;
+          spine=normalMatrix*vec3(1.,0.,0.);
           fishHeight=(modelMatrix*vec4(position,1.)).y;
           float tail=pow(max(0.,.35-position.x),2.);
           float stroke=sin(swim.x+7.5*position.x);
@@ -99,23 +96,48 @@ export function pond(actors,reflection){
         shader.fragmentShader=header+shader.fragmentShader
         if(skin) shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',`
           // Broken, individually placed red and gold islands on pearly scales.
-          float seed=swim.w;
+          float seed=swim.w*4.73;
           vec2 p=body.xz+vec2(.009*sin(131.*body.z+seed),.008*sin(122.*body.x));
           float spot=0.;
+          p.x+=.023*sin(p.y*35.+seed);
           for(int k=0;k<5;k++){
             float j=float(k);
-            vec2 center=vec2(.278-j*.13+.027*sin(j*9.+seed),.055*sin(seed+4.*j));
-            vec2 size=vec2(.073+.028*cos(seed+8.*j),.084+.032*sin(seed+9.*j));
+            vec2 center=vec2(.278-j*.131+.049*sin(j*9.+seed),.078*sin(seed+4.*j));
+            vec2 size=vec2(.089+.044*cos(seed+8.*j),.067+.031*sin(seed+9.*j));
             spot=max(spot,1.-length((p-center)/size));
           }
-          vec3 accent=mod(seed,3.)<.5 ? vec3(1.,.38,.025) : vec3(.99,.047,.008);
-          vec3 base=seed==4. ?vec3(1.,.62,.085):vec3(1.,.91,.72);
+          vec3 accent=mod(swim.w,3.)<.5 ? vec3(1.,.38,.025) : vec3(.99,.047,.008);
+          vec3 base=swim.w==4. ?vec3(1.,.62,.085):vec3(1.,.91,.72);
           float red=smoothstep(.02,.095,spot)*smoothstep(-.074,.018,body.y);
-          vec2 scales=body.xz*vec2(65.,79.);
+          // Wrap staggered rows around the flanks, leaving the head smooth.
+          vec2 scales=vec2(body.x*49.,atan(body.z,body.y+.002)*5.093);
+          float visibility=1.-smoothstep(.55,1.85,length(fwidth(scales)));
+          float coverage=smoothstep(-.35,-.22,body.x)*(1.-smoothstep(.17,.23,body.x));
           scales.x+=.5*mod(floor(scales.y),2.);
-          float fleck=smoothstep(.25,.55,length(fract(scales)-.5));
-          diffuseColor.rgb=mix(base,accent,red)*(1.-.115*fleck);
+          vec2 cell=fract(scales)-.5;
+          float arc=fract(scales.x-.66*cell.y*cell.y);
+          float facet=fract(sin(dot(floor(scales),vec2(71.39,13.77)))*1637.43);
+          float seam=smoothstep(.77,1.,arc);
+          diffuseColor.rgb=mix(base,accent,red)*(1.+coverage*visibility*(.13*facet-.24*seam));
         `)
+        if(skin)shader.fragmentShader=shader.fragmentShader
+          .replace('#include <roughnessmap_fragment>',`
+            float roughnessFactor=mix(.35,.14+.15*facet,coverage*visibility);
+          `)
+          .replace('#include <normal_fragment_maps>',`
+            vec3 across=normalize(cross(normal,spine));
+            vec3 along=cross(across,normal);
+            vec3 tilt=along*(.31*(arc-.5)+.18*(facet-.5))+across*.43*cell.y;
+            normal=normalize(normal+tilt*visibility*coverage);
+          `)
+          .replace('#include <opaque_fragment>',`
+            #if NUM_DIR_LIGHTS > 0
+              vec3 halfVector=normalize(directionalLights[0].direction+normalize(vViewPosition));
+              float flash=pow(max(dot(normal,halfVector),0.),58.);
+              outgoingLight+=directionalLights[0].color*flash*coverage*(.19+facet*.84*visibility);
+            #endif
+            #include <opaque_fragment>
+          `)
         shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
           float height=fishHeight;
           float veil=smoothstep(-.58,.02,height);

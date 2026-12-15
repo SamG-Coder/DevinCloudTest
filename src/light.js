@@ -1,50 +1,31 @@
 import * as T from 'three'
-import {maps,v} from './assets.js'
+import {atmosphere} from './sky.js'
 
 const moods=[
-  {sky:0xe6f1ff, ground:0xffdfc3, ambient:1.19, sun:0xffe6b3, power:4.48, fog:0xd0e8e2, light:.55, tint:[1,1,1]},
+  {sky:0xfff6f0, ground:0xffd2a3, ambient:1.03, sun:0xffe2b5, power:6.5, fog:0xd0e8e2, light:.55, tint:[1,1,1]},
   {sky:0xffc3c5, ground:0xa2869a, ambient:1.18, sun:0xff8738, power:3.9, fog:0xffb28d, light:5, tint:[1.38,.53,.36]},
   {sky:0x799bed, ground:0x483869, ambient:.57, sun:0x93bcff, power:.49, fog:0x304d79, light:9, tint:[.082,.138,.31]}
 ]
-export function lighting(scene,actors,lanterns,silk){
-  scene.fog=new T.FogExp2(0xd0e8e2,.016)
+export function lighting(scene,actors,lanterns,silk,renderer){
+  scene.fog=new T.FogExp2(0xd0e8e2,.008)
   const sun=new T.DirectionalLight()
   const hemi=new T.HemisphereLight()
   sun.castShadow=true
   sun.shadow.mapSize.set(3072,3072)
-  Object.assign(sun.shadow.camera,{left:-11,right:11,top:11,bottom:-11,near:1,far:48})
+  Object.assign(sun.shadow.camera,{left:-13,right:13,top:13,bottom:-13,near:1,far:48})
   sun.shadow.normalBias=.026
   sun.shadow.bias=-.00021
-  sun.shadow.radius=2
-  scene.add(sun,hemi)
+  sun.shadow.radius=3.3
+  // Broad warm fill from behind the courtyard gives the eaves and bridge
+  // a rim of bounced light even when the key light is blocked by foliage.
+  const rim=new T.DirectionalLight()
+  rim.position.set(2,4,-8)
+  scene.add(sun,hemi,rim)
   const fill=new T.HemisphereLight()
-  actors.add(fill)
-  const sky=new T.Mesh(new T.SphereGeometry(75,48,24),new T.ShaderMaterial({
-    side:T.BackSide,depthWrite:false,
-    uniforms:{hills:{value:maps.karst},tint:{value:v(1,1,1)},night:{value:0}},
-    vertexShader:`varying vec3 dir;
-      void main(){
-        dir=position-cameraPosition;
-        gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);
-      }`,
-    fragmentShader:`uniform sampler2D hills;
-      uniform vec3 tint;
-      uniform float night;
-      varying vec3 dir;
-      void main(){
-        vec3 ray=normalize(dir);
-        vec2 uv=vec2(.61+atan(ray.x,-ray.z)/1.57079633,.322+.93*ray.y);
-        vec3 sky=texture2D(hills,uv).rgb;
-        vec3 day=mix(sky,vec3(.79,.88,.91),.065);
-        float height=smoothstep(.12,.52,ray.y);
-        vec3 dusk=mix(vec3(1.35,.69,.38),vec3(.52,.49,.76),height)*day;
-        vec3 color=mix(day,dusk,clamp((1.-tint.g)*2.13,0.,1.));
-        color=mix(color,sky*sky,night);
-        gl_FragColor=vec4(color*tint,1.);
-      }`
-  }))
-  sky.renderOrder=2
-  scene.add(sky)
+  const glimmer=new T.DirectionalLight()
+  glimmer.position.set(-5,7,-4)
+  actors.add(fill,glimmer)
+  const setSky=atmosphere(scene,actors,renderer)
   const sprite=document.createElement('canvas')
   sprite.width=sprite.height=128
   const ctx=sprite.getContext('2d')
@@ -85,19 +66,23 @@ export function lighting(scene,actors,lanterns,silk){
   function set(index){
     mood=index
     const style=moods[index]
+    scene.environmentIntensity=[.55,.44,.33][index]
+    actors.environmentIntensity=scene.environmentIntensity*.62
+    rim.color.set(style.sun)
+    rim.intensity=style.power*.125
     hemi.color.set(style.sky)
     hemi.groundColor.set(style.ground)
-    hemi.intensity=style.ambient
+    hemi.intensity=style.ambient*[.44,.58,.77][index]
     fill.copy(hemi)
-    fill.intensity*=1.77
+    fill.intensity*=1.89
+    glimmer.color.set(style.sun)
+    glimmer.intensity=style.power*.42
     sun.color.set(style.sun)
     sun.intensity=style.power
-    sun.position.set(-7,index===1?6:12,4)
+    sun.position.set(-12,index===1?6:10,-9.6)
     scene.fog.color.set(style.fog)
-    sky.material.uniforms.tint.value.fromArray(style.tint)
-    sky.material.uniforms.night.value=+(index===2)
+    setSky(sun.position,style.tint,index===2)
     lamps()
   }
-  set(0)
   return {set,lamps}
 }

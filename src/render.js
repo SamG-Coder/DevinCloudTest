@@ -31,38 +31,82 @@ export class GardenRenderer {
     this.composite=target(true)
     this.blend=quad(`
       uniform sampler2D currentFrame,history,depth;
+      // Invalid specular samples at grazing angles must never propagate into
+      // adjacent pixels via filtering, bounce samples or the temporal history.
+      bool finiteLight(vec3 color){
+        return !any(isnan(color)) && !any(isinf(color));
+      }
+      vec3 surfaceAt(ivec2 pixel){
+        vec3 color=texelFetch(currentFrame,pixel,0).rgb;
+        if(finiteLight(color))return color;
+        ivec2 size=textureSize(currentFrame,0);
+        for(int r=1;r<=3;r++){
+          ivec2 other=ivec2(pixel.x,(pixel.y+r)%size.y);
+          color=texelFetch(currentFrame,other,0).rgb;
+          if(finiteLight(color))return color;
+        }
+        return vec3(.08);
+      }
       // Raw perspective depth to camera distance, using the camera clipping range.
       float rangeAt(vec2 p){
         return 6.05 / (110. - texture2D(depth,p).r*109.945);
       }
-      float occlusion(){
-        float z=rangeAt(coord);
-        if(z>45.)return 1.;
+      uniform vec2 halfFov;
+      uniform float phase;
+      vec3 positionAt(vec2 uv){
+        return vec3((uv*2.-1.)*halfFov,-1.)*rangeAt(uv);
+      }
+      // Use the shallower gradient on silhouettes to avoid dark halos.
+      vec3 tangentAt(vec3 center,vec2 offset){
+        vec3 a=positionAt(coord+offset)-center;
+        vec3 b=center-positionAt(coord-offset);
+        return abs(a.z)<abs(b.z)?a:b;
+      }
+      vec3 indirect(vec3 base){
+        vec3 origin=positionAt(coord);
+        if(origin.z< -42.)return base;
         vec2 px=1./vec2(textureSize(depth,0));
-        vec2 axis=vec2(.83,.55);
+        vec3 normal=normalize(cross(tangentAt(origin,vec2(px.x,0.)),tangentAt(origin,vec2(0.,px.y))));
+        // Follow the visible horizon along each of six screen-space rays.
+        // A farther sample can only add light over a nearer occluder's horizon.
+        float angle=phase+fract(dot(floor(gl_FragCoord.xy),vec2(.75488,.56984)))*1.0472;
+        vec2 axis=vec2(cos(angle),sin(angle));
         float shade=0.;
-        for(int i=1;i<=9;i++){
-          axis=mat2(-.737,.676,-.676,-.737)*axis;
-          vec2 delta=axis*px*float(i)*2.4;
-          float a=z-rangeAt(coord+delta);
-          float b=z-rangeAt(coord-delta);
-          // Symmetric pairs cancel flat slopes and fall off in world units.
-          float width=.018*z*float(i);
-          float contribution=clamp((a+b-.009)/(width+.001),0.,1.);
-          shade+=contribution*(1.-smoothstep(.18,1.6,max(abs(a),abs(b))));
+        vec3 bounce=vec3(0.);
+        float radius=clamp(.65/(-origin.z*halfFov.y*px.y),10.,64.);
+        for(int i=0;i<6;i++){
+          float horizon=.06;
+          for(int stepIndex=1;stepIndex<=5;stepIndex++){
+            float t=float(stepIndex)/5.;
+            vec2 uv=coord+axis*px*(1.+radius*t*t);
+            if(any(notEqual(uv,clamp(uv,0.,1.))))break;
+            vec3 delta=positionAt(uv)-origin;
+            float distanceToHit=length(delta);
+            float elevation=dot(normal,delta)/max(.002,distanceToHit);
+            float visible=elevation*(1.-smoothstep(.16,1.27,distanceToHit));
+            float arc=max(0.,visible-horizon);
+            horizon=max(horizon,visible);
+            vec3 incident=textureLod(currentFrame,uv,0.).rgb;
+            if(finiteLight(incident))bounce+=arc*clamp(incident,0.,2.5);
+          }
+          shade+=horizon-.06;
+          axis=mat2(.5,.8660254,-.8660254,.5)*axis;
         }
-        return 1.-.57*shade/9.;
+        vec3 reflected=sqrt(max(base,vec3(0.)))*bounce*.079;
+        return base*exp(-.257*shade)+reflected;
       }
       uniform float weight;
       void main(){
-        vec4 current=texture2D(currentFrame,coord);
-        current.rgb*=occlusion();
-        gl_FragColor=weight==1.?current:mix(texture2D(history,coord),current,weight);
-      }`,{currentFrame:{value:this.sample.texture},depth:{value:this.sample.depthTexture},history:{value:null},weight:{value:1}})
+        ivec2 pixel=ivec2(gl_FragCoord.xy);
+        vec3 base=surfaceAt(pixel);
+        vec3 lit=indirect(base);
+        vec4 current=vec4(finiteLight(lit)?lit:base,1.);
+        gl_FragColor=weight==1.?current:mix(texelFetch(history,pixel,0),current,weight);
+      }`,{currentFrame:{value:this.sample.texture},depth:{value:this.sample.depthTexture},history:{value:null},weight:{value:1},halfFov:{value:new T.Vector2()},phase:{value:0}})
     this.restore=quad(`
       uniform sampler2D surface,depth;
       void main(){
-        gl_FragColor=texture2D(surface,coord);
+        gl_FragColor=texelFetch(surface,ivec2(gl_FragCoord.xy),0);
         gl_FragDepth=texture2D(depth,coord).r;
       }`,{surface:{value:null},depth:{value:this.sample.depthTexture}},true)
     this.display=quad(`
@@ -70,9 +114,9 @@ export class GardenRenderer {
       void main(){
         vec3 linear=texture2D(frame,coord).rgb;
         vec2 offset=coord-.5;
-        linear*=1.06-.62*dot(offset,offset);
+        linear*=1.13-.68*dot(offset,offset);
         linear=mix(vec3(dot(linear,vec3(.2126,.7152,.0722))),linear,.94);
-        linear=pow(max(vec3(0.),linear),vec3(1.055,1.045,1.021));
+        linear=pow(max(vec3(0.),linear),vec3(1.076,1.091,1.073));
         // A soft shoulder keeps detail in the paper lanterns and sunlit blossoms.
         vec3 highlights=max(linear-.69,0.);
         linear=min(linear,vec3(.69))+.31*(1.-exp(-highlights/.31));
@@ -86,7 +130,7 @@ export class GardenRenderer {
     const w=Math.round(innerWidth*scale),h=Math.round(innerHeight*scale)
     this.renderer.setSize(w,h,false)
     for (const target of [this.sample,this.previous,this.next,this.composite]) target.setSize(w,h)
-    this.reflection.setSize(Math.ceil(w*.55),Math.ceil(h*.55))
+    this.reflection.setSize(Math.ceil(w*.78),Math.ceil(h*.78))
     this.reset()
   }
   reset(light=true){
@@ -119,6 +163,9 @@ export class GardenRenderer {
       gl.render(scene,camera)
       camera.clearViewOffset()
       const u=this.blend.material.uniforms
+      const projection=camera.projectionMatrix.elements
+      u.halfFov.value.set(1/projection[0],1/projection[5])
+      u.phase.value=this.frame*2.39996
       u.weight.value=1/(++this.frame)
       u.history.value=this.previous.texture
       gl.setRenderTarget(this.next)

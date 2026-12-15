@@ -4,6 +4,25 @@ import {maps, v} from './assets.js'
 
 const {sin,cos,abs,max,pow}=Math
 
+// World-space value noise, faded out below the projected pixel footprint.
+export const mineralNoise=`
+  float gritHash(vec2 p){
+    vec3 q=fract(p.xyx*vec3(.1031,.103,.0973));
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+  }
+  float grit(vec2 p){
+    vec2 i=floor(p),f=fract(p);
+    f=f*f*(3.-2.*f);
+    float h=mix(mix(gritHash(i),gritHash(i+vec2(1,0)),f.x),
+                mix(gritHash(i+vec2(0,1)),gritHash(i+1.),f.x),f.y);
+    return (h-.5)*(1.-smoothstep(.42,1.4,length(fwidth(p))));
+  }
+  float sediment(vec2 p){
+    return .44*grit(p*1.73)+.32*grit(p*9.3)+.38*grit(p*87.);
+  }
+`
+
 // Intersect sloping cleavage planes, then erode the exposed edges in
 // progressively finer bands. The last profile is a level lantern footing.
 export function rockShape(seed, level=false){
@@ -52,7 +71,7 @@ export function rockMaterial(){
       stonePoint=(instanceMatrix*vec4(position,1.)).xyz;
       stoneNormal=normalize(transformedNormal*mat3(viewMatrix));
       #include <project_vertex>`)
-    shader.fragmentShader=varyings+'uniform sampler2D mineral,moss;\n'+shader.fragmentShader
+    shader.fragmentShader=varyings+mineralNoise+'uniform sampler2D mineral,moss;\n'+shader.fragmentShader
       .replace('#include <map_fragment>',`
         vec3 p=stonePoint*.78;
         vec3 a=pow(abs(normalize(stoneNormal)),vec3(5.));
@@ -60,14 +79,16 @@ export function rockMaterial(){
         vec3 rock=texture2D(mineral,p.zy).rgb*a.x
                  +texture2D(mineral,p.xz).rgb*a.y
                  +texture2D(mineral,p.xy).rgb*a.z;
-        vec3 lichen=texture2D(moss,p.xz*.83+p.y*.34).rgb;
-        float up=stoneNormal.y+lichen.g*2.1-rock.r*.5;
-        float wet=1.-smoothstep(.018,.16,stonePoint.y+rock.g*.19);
+        vec2 strata=stonePoint.xz+vec2(.48,-.81)*stonePoint.y;
+        float grain=sediment(strata);
+        vec3 lichen=texture2D(moss,p.xz*.83+p.y*.34+grain*.022).rgb;
+        float up=stoneNormal.y+lichen.g*2.1-rock.r*.5+grain;
+        float wet=1.-smoothstep(.036,.32,stonePoint.y+.24*grain+.16*rock.g);
         float growth=smoothstep(.78,1.32,up)*smoothstep(.02,.35,stonePoint.y);
-        diffuseColor.rgb*=mix(rock*1.54,lichen*1.45,growth)*(1.-.48*wet);
+        diffuseColor.rgb*=mix(rock*1.54,lichen*1.45,growth)*(1.+grain)*(1.-.57*wet);
       `)
       .replace('#include <roughnessmap_fragment>',`
-        float roughnessFactor=mix(roughness,.33,wet);
+        float roughnessFactor=mix(roughness,.15+.2*rock.r,wet);
       `)
       .replace('#include <normal_fragment_maps>',`
         float relief=dot(diffuseColor.rgb,vec3(.3,.55,.15));

@@ -5,6 +5,8 @@ import {lighting} from './light.js'
 import {pond,fallingPetals} from './pond.js'
 import {GardenRenderer} from './render.js'
 import {pose,views} from './views.js'
+import {walker} from './walk.js'
+import {navigation} from './navigation.js'
 
 const canvas=document.querySelector('canvas')
 const display=new GardenRenderer(canvas)
@@ -17,27 +19,65 @@ let view=Math.max(0,views.findIndex(([name])=>name===params.get('view')))
 let mood=Math.max(0,['day','dusk','night'].indexOf(params.get('time')))
 await load()
 const garden=landscape(scene)
-const light=lighting(scene,actors,garden.lanterns,garden.lamps)
+const light=lighting(scene,actors,garden.lanterns,garden.lamps,display.renderer)
 const pool=pond(actors,display.reflection)
 const petals=fallingPetals(actors)
 let elapsed=0
 let last=performance.now()
 let azimuth=0,elevation=0,zoom=1
 let drag=null
+let walking=false
+const walk=walker()
+const trail=[]
+const controls=navigation({back,visit:changeView,toggleWalk,cycleLight:()=>changeLight(mood+1),stick:walk.stick})
+
+function sync(){
+  controls.update(view,mood,walking,walking || trail.length>0)
+}
+
+function toggleWalk(){
+  walking=!walking
+  if(walking)walk.enter(view)
+  else walk.clear()
+  drag=null
+  sync()
+  updateCamera()
+}
+
+function back(){
+  if(walking)return toggleWalk()
+  if(!trail.length)return
+  const saved=trail.pop()
+  view=saved.view
+  azimuth=saved.azimuth
+  elevation=saved.elevation
+  zoom=saved.zoom
+  sync()
+  updateCamera()
+}
 
 function updateCamera(){
-  pose(camera,view,azimuth,elevation,zoom)
+  if(walking)walk.pose(camera,1)
+  else pose(camera,view,azimuth,elevation,zoom)
   display.reset(false)
 }
 function changeView(index){
-  view=T.MathUtils.euclideanModulo(index,views.length)
+  const next=T.MathUtils.euclideanModulo(index,views.length)
+  if(view!==next || azimuth || elevation || zoom!==1)trail.push({view,azimuth,elevation,zoom})
+  if(trail.length>64)trail.shift()
+  walking=false
+  walk.clear()
+  drag=null
+  view=next
   azimuth=elevation=0
   zoom=1
+  sync()
   updateCamera()
 }
 function changeLight(index){
   mood=index%3
   light.set(mood)
+  sync()
   display.reset()
 }
 function tap(event){
@@ -63,62 +103,88 @@ function tap(event){
       display.reset(false)
     }else if(root.userData.kind==='cherry'){
       petals.shake(root,elapsed)
-    }else if(root===garden.bridge)changeView(2)
+    }else if(walking)return
+    else if(root===garden.bridge)changeView(2)
     else if(root===garden.pavilion)changeView(3)
     else if(root===garden.gate)changeView(4)
     return
   }
-  changeView(view+1)
+  if(!walking)changeView(view+1)
 }
 canvas.addEventListener('pointerdown',e=>{
-  if(!e.isPrimary)return
+  if(controls.close() || drag || (!walking && !e.isPrimary))return
   canvas.setPointerCapture(e.pointerId)
-  drag={x:e.clientX,y:e.clientY,azimuth,elevation,moved:false}
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,azimuth,elevation,moved:false}
 })
 canvas.addEventListener('pointermove',e=>{
-  if(!drag || !e.isPrimary)return
+  if(drag?.id!==e.pointerId)return
   const dx=e.clientX-drag.x,dy=e.clientY-drag.y
   if(!drag.moved && Math.hypot(dx,dy)<5)return
   drag.moved=true
+  if(walking){
+    walk.look(dx,dy)
+    drag.x=e.clientX
+    drag.y=e.clientY
+    updateCamera()
+    return
+  }
   const arc=[.39,.82,.29,.36,.34][view]
   azimuth=T.MathUtils.clamp(drag.azimuth-dx*2/innerWidth,-arc,arc)
   elevation=T.MathUtils.clamp(drag.elevation-dy/innerHeight,-.26,.12)
   updateCamera()
 })
 canvas.addEventListener('pointerup',e=>{
-  if(!e.isPrimary || !drag)return
+  if(drag?.id!==e.pointerId)return
   if(!drag.moved)tap(e)
   drag=null
 })
 canvas.addEventListener('pointercancel',()=>{drag=null})
 canvas.addEventListener('wheel',e=>{
   e.preventDefault()
+  if(walking)return
   zoom=T.MathUtils.clamp(zoom*Math.exp(-e.deltaY*.001),.78,2.15)
   updateCamera()
 },{passive:false})
 window.addEventListener('keydown',e=>{
-  if(e.ctrlKey||e.metaKey||e.altKey)return
+  if(e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented)return
+  if(e.key==='Escape'){
+    if(!controls.close()){
+      if(walking)toggleWalk()
+      else changeView(0)
+    }
+    return
+  }
+  if(walking && walk.key(e.key.toLowerCase())){
+    e.preventDefault()
+    return
+  }
   if(/^[1-5]$/.test(e.key))changeView(Number(e.key)-1)
   if(e.key==='ArrowRight')changeView(view+1)
   if(e.key==='ArrowLeft')changeView(view-1)
-  if(e.key==='Escape')changeView(0)
   if(e.key.toLowerCase()==='t')changeLight(mood+1)
 })
 window.addEventListener('resize',()=>{
   display.resize()
   updateCamera()
 })
+canvas.addEventListener('webglcontextrestored',()=>changeLight(mood))
 document.addEventListener('visibilitychange',()=>{last=performance.now()})
 changeLight(mood)
 updateCamera()
+let ready=false
 function draw(now){
   const dt=Math.max(0,(now-last)*.001)
   last=now
   elapsed+=dt
+  if(walking && walk.move(Math.min(dt,.12)))updateCamera()
   pool.update(elapsed,dt,mood)
   petals.update(elapsed,mood)
   display.draw(scene,actors,camera)
   canvas.dataset.frame=display.frame
+  if(!ready){
+    controls.show()
+    ready=true
+  }
   requestAnimationFrame(draw)
 }
 requestAnimationFrame(draw)
