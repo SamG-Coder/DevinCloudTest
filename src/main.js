@@ -1,0 +1,124 @@
+import * as T from 'three'
+import {load} from './assets.js'
+import {landscape,margin} from './landscape.js'
+import {lighting} from './light.js'
+import {pond,fallingPetals} from './pond.js'
+import {GardenRenderer} from './render.js'
+import {pose,views} from './views.js'
+
+const canvas=document.querySelector('canvas')
+const display=new GardenRenderer(canvas)
+const scene=new T.Scene()
+const actors=new T.Scene()
+const camera=new T.PerspectiveCamera(46,innerWidth/innerHeight,.055,110)
+camera.rotation.order='YXZ'
+const params=new URLSearchParams(location.search)
+let view=Math.max(0,views.findIndex(([name])=>name===params.get('view')))
+let mood=Math.max(0,['day','dusk','night'].indexOf(params.get('time')))
+await load()
+const garden=landscape(scene)
+const light=lighting(scene,actors,garden.lanterns,garden.lamps)
+const pool=pond(actors,display.reflection)
+const petals=fallingPetals(actors)
+let elapsed=0
+let last=performance.now()
+let azimuth=0,elevation=0,zoom=1
+let drag=null
+
+function updateCamera(){
+  pose(camera,view,azimuth,elevation,zoom)
+  display.reset(false)
+}
+function changeView(index){
+  view=T.MathUtils.euclideanModulo(index,views.length)
+  azimuth=elevation=0
+  zoom=1
+  updateCamera()
+}
+function changeLight(index){
+  mood=index%3
+  light.set(mood)
+  display.reset()
+}
+function tap(event){
+  const ray=new T.Raycaster()
+  ray.setFromCamera({x:event.clientX/innerWidth*2-1,y:1-event.clientY/innerHeight*2},camera)
+  // Only intersect pickable objects once on release, never on pointer move.
+  const objects=[pool.surface, ...garden.lanterns.map(l=>l.item), ...garden.trees,
+    garden.pavilion,garden.bridge,garden.gate]
+  for(const {object,point} of ray.intersectObjects(objects)){
+    if(object===pool.surface){
+      if(margin(point.x,point.z)<-.12){
+        pool.feed(point,elapsed)
+        return
+      }
+      continue
+    }
+    let root=object
+    while(root.parent && root.parent!==scene)root=root.parent
+    const lamp=garden.lanterns.find(l=>l.item===root)
+    if(lamp){
+      lamp.lit=!lamp.lit
+      light.lamps()
+      display.reset(false)
+    }else if(root.userData.kind==='cherry'){
+      petals.shake(root,elapsed)
+    }else if(root===garden.bridge)changeView(2)
+    else if(root===garden.pavilion)changeView(3)
+    else if(root===garden.gate)changeView(4)
+    return
+  }
+  changeView(view+1)
+}
+canvas.addEventListener('pointerdown',e=>{
+  if(!e.isPrimary)return
+  canvas.setPointerCapture(e.pointerId)
+  drag={x:e.clientX,y:e.clientY,azimuth,elevation,moved:false}
+})
+canvas.addEventListener('pointermove',e=>{
+  if(!drag || !e.isPrimary)return
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y
+  if(!drag.moved && Math.hypot(dx,dy)<5)return
+  drag.moved=true
+  const arc=[.39,.82,.29,.36,.34][view]
+  azimuth=T.MathUtils.clamp(drag.azimuth-dx*2/innerWidth,-arc,arc)
+  elevation=T.MathUtils.clamp(drag.elevation-dy/innerHeight,-.26,.12)
+  updateCamera()
+})
+canvas.addEventListener('pointerup',e=>{
+  if(!e.isPrimary || !drag)return
+  if(!drag.moved)tap(e)
+  drag=null
+})
+canvas.addEventListener('pointercancel',()=>{drag=null})
+canvas.addEventListener('wheel',e=>{
+  e.preventDefault()
+  zoom=T.MathUtils.clamp(zoom*Math.exp(-e.deltaY*.001),.78,2.15)
+  updateCamera()
+},{passive:false})
+window.addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.metaKey||e.altKey)return
+  if(/^[1-5]$/.test(e.key))changeView(Number(e.key)-1)
+  if(e.key==='ArrowRight')changeView(view+1)
+  if(e.key==='ArrowLeft')changeView(view-1)
+  if(e.key==='Escape')changeView(0)
+  if(e.key.toLowerCase()==='t')changeLight(mood+1)
+})
+window.addEventListener('resize',()=>{
+  display.resize()
+  updateCamera()
+})
+document.addEventListener('visibilitychange',()=>{last=performance.now()})
+changeLight(mood)
+updateCamera()
+function draw(now){
+  const dt=Math.max(0,(now-last)*.001)
+  last=now
+  elapsed+=dt
+  pool.update(elapsed,dt,mood)
+  petals.update(elapsed,mood)
+  display.draw(scene,actors,camera)
+  canvas.dataset.frame=display.frame
+  requestAnimationFrame(draw)
+}
+requestAnimationFrame(draw)
